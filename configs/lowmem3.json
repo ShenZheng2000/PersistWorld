@@ -1,0 +1,1 @@
+{"base": "lowmem1.json", "execution": {"checkpoint_writer": false, "checkpoint_reader": false}}
