@@ -23,11 +23,23 @@ VARIANTS = ('main', 'stc', 'gt', 'abl_ego_state', 'abl_frozen_encoder', 'abl_no_
 STCOCC_PREDICTIONS = 'stcocc/pred_occ3d'
 
 
+def _read_config(path):
+    """Read a config; a ``"base": "<file>"`` key inherits that file (relative to this one), and the keys
+    of this file override it, section by section."""
+    cfg = json.loads(path.read_text())
+    if 'base' in cfg:
+        merged = _read_config(path.parent/cfg.pop('base'))
+        for key, value in cfg.items():
+            merged[key] = {**merged[key], **value} if isinstance(value, dict) and key in merged else value
+        return merged
+    return cfg
+
+
 def load_config(variant='main', path=None):
     """The resolved config of ``variant`` (data paths stay relative to the data root)."""
     if variant not in VARIANTS:
         raise ValueError(f'Unknown variant {variant!r}; expected one of {VARIANTS}')
-    cfg = json.loads(Path(path or CONFIG_DIR/'persistworld_occ3d.json').read_text())
+    cfg = _read_config(Path(path or CONFIG_DIR/'persistworld_occ3d.json'))
     cfg['variant'] = variant
     if variant in ('stc', 'gt'):
         # Occupancy input: 4 past keyframes + the current one at 2 Hz in windowed form; in streaming, each

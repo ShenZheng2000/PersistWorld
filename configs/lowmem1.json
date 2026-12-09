@@ -1,0 +1,10 @@
+{
+ "base": "persistworld_occ3d.json",
+ "execution": {
+  "checkpoint_writer": true,
+  "checkpoint_evolver": true,
+  "checkpoint_reader": true,
+  "writer_activation_target_gib": 8
+ }
+}
+ 

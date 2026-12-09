@@ -45,6 +45,11 @@ Python 3.11 and an NVIDIA GPU; we trained on six A800 80 GB GPUs.
 
 ```bash
 git clone https://github.com/wangzian828/PersistWorld.git && cd PersistWorld
+
+# [ADDED] create and activate a conda env (node-local /scratch)
+conda create -p /scratch/$USER/envs/persistworld python=3.11 -y   # any path or `-n persistworld` works
+conda activate /scratch/$USER/envs/persistworld
+
 pip install torch==2.13.0 --index-url https://download.pytorch.org/whl/cu130   # or the build for your CUDA
 pip install -e .
 ```
@@ -102,9 +107,10 @@ groups. A full run takes about 45 minutes on one A800; `--shard i/N` splits the 
 `merge` adds up their confusion matrices:
 
 ```bash
-for i in 0 1 2 3; do
+# [ADDED] 8 GPUs eval: loop over 0..7 and use --shard $i/8
+for i in 0 1 2 3 4 5 6 7; do
   CUDA_VISIBLE_DEVICES=$i python tools/evaluate.py eval --ckpt checkpoints/persistworld_main.pt \
-      --shard $i/4 --out results/main.shard$i.json &
+      --shard $i/8 --out results/main.shard$i.json &
 done; wait
 python tools/evaluate.py merge --out results/main.json results/main.shard*.json   # prints the averages
 ```
