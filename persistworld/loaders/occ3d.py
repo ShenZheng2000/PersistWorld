@@ -35,9 +35,16 @@ class Occ3DDataset:
     occgt = False
 
     def __init__(self, metadata_root, image_root, occ_root, split_file, split='train', image_hw=(256, 704),
-                 sampling_seed=41, long_horizons=(4, 5, 6, 7, 8), eval_horizons=(1, 2, 3), history_groups=8):
+                 sampling_seed=41, long_horizons=(4, 5, 6, 7, 8), eval_horizons=(1, 2, 3), history_groups=8,
+                 train_mask='camera'):
         if split not in ('train', 'val'):
             raise ValueError('split must be train or val')
+        if train_mask not in ('full', 'camera'):
+            raise ValueError('train_mask must be full or camera')
+        # Training supervision region: 'camera' (target mask_camera) or 'full' (whole volume). Val is unaffected.
+        self.train_mask = train_mask
+        if split == 'train' and train_mask == 'full':
+            self.supervision_mask = 'full volume'
         if tuple(image_hw) != (256, 704):
             raise ValueError('Expected the 256x704 SparseWorld-TC crop')
         self.split = split
@@ -236,6 +243,10 @@ class Occ3DDataset:
             labels, mask = self._occupancy(scene, rows[anchor])
             result.update(current_labels=torch.from_numpy(labels)[None],
                           current_mask_camera=torch.from_numpy(mask)[None])
+        if self.split == 'train' and self.train_mask == 'full':
+            for k in ('mask_camera', 'current_mask_camera'):
+                if k in result:
+                    result[k] = torch.ones_like(result[k])
         return result
 
 

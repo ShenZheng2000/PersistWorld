@@ -9,6 +9,7 @@
     abl_no_depth         Appendix C "No depth conditioning": ray depth supervised but not used for writing
     abl_mean_writing     Appendix C "Mean writing": the writer averages its samples instead of attending
     abl_no_context       Appendix C "No shared context": the evolver without the shared observed context
+    abl_train_fullvol    main, trained on the full volume instead of the camera mask (eval unchanged)
 
 The windowed model of Tab. 3 is the main network trained by tools/train_windowed.py.
 """
@@ -18,7 +19,7 @@ from pathlib import Path
 from .paths import CONFIG_DIR
 
 VARIANTS = ('main', 'stc', 'gt', 'abl_ego_state', 'abl_frozen_encoder', 'abl_no_evolver', 'abl_no_depth',
-            'abl_mean_writing', 'abl_no_context')
+            'abl_mean_writing', 'abl_no_context', 'abl_train_fullvol')
 # Default location of the STCOcc predictions (<scene>/<token>/labels.npz) under the data root.
 STCOCC_PREDICTIONS = 'stcocc/pred_occ3d'
 
@@ -63,4 +64,6 @@ def load_config(variant='main', path=None):
         cfg['ablation'] = 'no_evolver'
     elif variant == 'abl_no_context':
         cfg['ablation'] = 'no_context'
+    elif variant == 'abl_train_fullvol':
+        cfg['data']['train_mask'] = 'full'
     return cfg

@@ -1,6 +1,7 @@
 """Which keyframes the streaming evaluation scores, and over which voxels.
 
 ``camera`` (camera and STCOcc input): every Occ3D val keyframe (6019 anchors), inside the target mask_camera.
+``fullvol``: the same keyframes as ``camera``, scored over the full 200x200x16 volume (no mask).
 ``occgt`` (Occ-GT block of Tab. 1): keyframes with 2 s of history (4 earlier keyframes) and 3 s of
   future inside the scene (4519 anchors), the full 200x200x16 volume, single frames at 1/2/3 s.
 ``come8`` (long-horizon Occ-GT setting of COME, Appendix B): one anchor per val scene, its 4th
@@ -9,7 +10,7 @@
 
 The state consumes every keyframe in order either way; a protocol only selects what is scored.
 """
-PROTOCOLS = ('camera', 'occgt', 'come8')
+PROTOCOLS = ('camera', 'occgt', 'come8', 'fullvol')
 OCCGT_HISTORY_KEYFRAMES = 4   # 2 s at 2 Hz before the anchor
 OCCGT_FUTURE_S = 3
 COME_ANCHOR = 3               # frames 0-3 condition, frame 3 is the current frame
@@ -27,7 +28,7 @@ def resolve(name, ds):
 
 def scored(name, ds, scene, k):
     """Is keyframe k of ``scene`` an evaluation anchor of the protocol?"""
-    if name == 'camera':
+    if name in ('camera', 'fullvol'):
         return True
     if name == 'come8':
         return k == COME_ANCHOR and k+2*COME_FUTURE_S <= len(ds.raw_scenes[scene])-1
@@ -37,7 +38,7 @@ def scored(name, ds, scene, k):
 def masks(name, sup):
     """Scored voxels per target (current first, then the future horizons)."""
     ms = [sup['current_mask_camera'], *(sup['mask_camera'].unbind(1) if 'mask_camera' in sup else [])]
-    if name in ('occgt', 'come8'):
+    if name in ('occgt', 'come8', 'fullvol'):
         import torch
         ms = [torch.ones_like(m) for m in ms]
     return ms

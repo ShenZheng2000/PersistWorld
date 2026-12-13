@@ -217,7 +217,7 @@ if __name__ == '__main__':
     parser.add_argument('--horizons', default='1,2,3,4,5,6,7,8', help='comma-separated forecast horizons in seconds')
     parser.add_argument('--period', type=int, default=st.PERIOD,
                         help='reset period of the state (8; 1..16 for the reset-period figure)')
-    parser.add_argument('--protocol', choices=['auto', 'camera', 'occgt', 'come8'], default='auto',
+    parser.add_argument('--protocol', choices=['auto', 'camera', 'occgt', 'come8', 'fullvol'], default='auto',
                         help='auto: occgt for ground-truth occupancy input, camera otherwise')
     parser.add_argument('--baseline', choices=['', 'copy_forward'], default='',
                         help='score the input occupancy warped with the ego poses instead of a model '
