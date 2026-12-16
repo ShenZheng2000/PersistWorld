@@ -34,7 +34,9 @@ def build_model(cfg, verify_checksums=True):
     o = cfg['objective']
     m = cfg['model']
     model.occupancy_objective = objective_spec(o['class_priors'], o['free_weight'], o['loss_scale'],
-                                               o['current_weight'], m['num_classes'], m['free_id'])
+                                               o['current_weight'], m['num_classes'], m['free_id'],
+                                               outside_free_weight=o.get('outside_free_weight'),
+                                               ray_free_weight=o.get('ray_free_weight'))
     ablation = cfg.get('ablation')
     if ablation == 'mean_writing':
         model.writer.ablate_attention = True

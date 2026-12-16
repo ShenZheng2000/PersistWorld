@@ -91,6 +91,10 @@ huggingface-cli download ZiAnwang/PersistWorld persistworld_main.pt --local-dir 
 A checkpoint holds the trainable parameters only;
 the frozen DINOv3 blocks come from the pretrained weights above.
 
+An optional [visibility-weighted checkpoint](https://huggingface.co/ZiAnwang/PersistWorld/tree/main/visibility-weighted)
+uses the same architecture. See [visibility-weighted training](#visibility-weighted-training) for the separate
+training configuration and evaluation command.
+
 ## Evaluation
 
 Streaming evaluation on the val split: one state per scene, reset at scene starts and after every eight capture
@@ -137,6 +141,36 @@ third over epochs 17–20, gradient clipping at 5. Every update holds 64 supervi
 to eight capture groups, with state depths drawn uniformly from 1 to 8 and gradients truncated to the last two
 writes. The update plan is fixed for 6 GPUs, so fewer GPUs train the same updates, more slowly. A run resumes from
 `OUT/last.pt` when restarted.
+
+### Visibility-weighted training
+
+The default command above still trains the paper model. To evaluate the additional checkpoint, download
+[`persistworld_fullgrid_e38.pt`](https://huggingface.co/ZiAnwang/PersistWorld/resolve/main/visibility-weighted/persistworld_fullgrid_e38.pt)
+into `checkpoints/` and use the standard camera evaluator.
+
+```bash
+python tools/evaluate.py eval --variant main --protocol camera --horizons 1,2,3 \
+  --ckpt checkpoints/persistworld_fullgrid_e38.pt --out results/visibility_weighted.json
+```
+
+To train this variant from scratch, pass the optional
+[`persistworld_visibility_weighted.json`](configs/persistworld_visibility_weighted.json) configuration.
+**Use a separate output directory.** Training automatically resumes from `last.pt` in the specified directory.
+
+```bash
+torchrun --nproc_per_node=4 tools/train.py --variant main \
+  --config configs/persistworld_visibility_weighted.json --out runs/visibility_weighted
+```
+
+All valid voxels in the current and future grids contribute to the loss. The target camera mask adjusts
+the weight of free-space labels during training. Inference needs no ground-truth visibility mask.
+The auxiliary ray loss has its own free-space weight. To recompute the class priors from all training
+anchors, run `python tools/compute_priors.py --full-grid`.
+
+We trained for 40 epochs with cosine decay over the last eight and selected epoch 38 by the sum of
+validation camera IoU and mIoU. The run started on eight GPUs and finished on four.
+
+### Paper variants
 
 | `--variant` | Paper |
 |---|---|

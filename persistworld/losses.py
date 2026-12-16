@@ -8,7 +8,8 @@ label y receives
 
 with a+_c ~ pi_c^(-1/2), a-_c ~ (1 - pi_c)^(-1/2) from the training class priors pi (shared
 normalization), w_free = 4 and 1 otherwise. The grid term averages l over the voxels inside the
-target mask. The ray view (the writer's ray-depth head, rendered per section from the current
+target mask by default. With outside_free_weight, all legal targets enter the mean and only
+free labels use the mask to select their weight. The ray view (the writer's ray-depth head, rendered per section from the current
 ground truth) gets the same objective on its two classes, averaged over its valid sections. The
 loss at one frame is
 
@@ -35,7 +36,7 @@ def validate_free_weight(weight, free_id, classes):
 
 
 def objective_spec(class_priors, free_weight=4., loss_scale=1., current_weight=.25, num_classes=18, free_id=17,
-                   prior_exponent=.5):
+                   prior_exponent=.5, *, outside_free_weight=None, ray_free_weight=None):
     """Class weights a+ and a- of the focal objective from the training class priors."""
     priors = [float(p) for p in class_priors]
     if len(priors) != num_classes or any(not math.isfinite(p) or p <= 0 for p in priors):
@@ -45,6 +46,11 @@ def objective_spec(class_priors, free_weight=4., loss_scale=1., current_weight=.
     if any(p >= 1 for p in priors):
         raise ValueError('Every class and its complement require positive support')
     validate_free_weight(free_weight, free_id, num_classes)
+    if outside_free_weight is not None:
+        validate_free_weight(outside_free_weight, free_id, num_classes)
+    if ray_free_weight is None:
+        ray_free_weight = free_weight
+    validate_free_weight(ray_free_weight, free_id, num_classes)
     exponent = float(prior_exponent)
     positive = [p ** -exponent for p in priors]
     negative = [(1 - p) ** -exponent for p in priors]
@@ -52,7 +58,8 @@ def objective_spec(class_priors, free_weight=4., loss_scale=1., current_weight=.
     return dict(field_priors=priors, positive_weights=[v / normalizer for v in positive],
                 negative_weights=[v / normalizer for v in negative], train_loss_scale=float(loss_scale),
                 free_target_weight=float(free_weight), free_id=free_id, num_classes=num_classes,
-                current_weight=float(current_weight))
+                current_weight=float(current_weight), outside_free_weight=outside_free_weight,
+                ray_free_weight=float(ray_free_weight))
 
 
 def stable_log_probabilities(x):
@@ -68,13 +75,18 @@ def stable_log_probabilities(x):
     return logp, torch.where(winner, winning, ordinary)
 
 
-def focal_field_loss(logits, labels, mask, positive_weights, negative_weights, scale, free_target_weight, free_id):
-    """Mean focal loss over the valid voxels (mask and a legal label) of logits [B,X,Y,Z,C]."""
+def focal_field_loss(logits, labels, mask, positive_weights, negative_weights, scale, free_target_weight, free_id,
+                     outside_free_weight=None):
+    """Mean over legal labels, restricted to the camera mask unless outside_free_weight is supplied."""
     classes = logits.shape[-1]
     validate_free_weight(free_target_weight, free_id, classes)
     if len(positive_weights) != classes or len(negative_weights) != classes:
         raise ValueError('Class weight vocabulary mismatch')
-    valid = mask.bool() & (labels >= 0) & (labels < classes)
+    valid = (labels >= 0) & (labels < classes)
+    if outside_free_weight is None:
+        valid = mask.bool() & valid
+    else:
+        validate_free_weight(outside_free_weight, free_id, classes)
     if not valid.any():
         return logits.float().sum() * 0
     with torch.autocast(device_type=logits.device.type, enabled=False):
@@ -85,7 +97,10 @@ def focal_field_loss(logits, labels, mask, positive_weights, negative_weights, s
         negative = logp.new_tensor(negative_weights) * logp.exp().square() * (-logq)
         negative = negative.scatter(1, y[:, None], 0.).sum(-1)
         value = positive + negative
-        if free_target_weight != 1.:
+        if outside_free_weight is not None:
+            free = torch.where(mask[valid].bool(), float(free_target_weight), float(outside_free_weight))
+            value = value * torch.where(y == free_id, free, 1.)
+        elif free_target_weight != 1.:
             value = value * torch.where(y == free_id, free_target_weight, 1.)
         return value.mean() * scale
 
@@ -98,7 +113,8 @@ def grid_loss(model, logits, labels, mask):
     else:
         loss = focal_field_loss
     return loss(logits, labels, mask, spec['positive_weights'], spec['negative_weights'],
-                spec['train_loss_scale'], spec['free_target_weight'], spec['free_id'])
+                spec['train_loss_scale'], spec['free_target_weight'], spec['free_id'],
+                outside_free_weight=spec.get('outside_free_weight'))
 
 
 def frame_loss(model, batch, sup, future, current, ray_logits=None):
@@ -132,7 +148,8 @@ def frame_loss(model, batch, sup, future, current, ray_logits=None):
         objective = model.occupancy_objective
         ray_sum, ray_n = ray_depth.ray_focal_loss(pred, occupancy_target.reshape(pred.shape),
                                                   valid.reshape(pred.shape), objective['field_priors'],
-                                                  model.config.free_id, objective['free_target_weight'])
+                                                  model.config.free_id,
+                                                  objective.get('ray_free_weight', objective['free_target_weight']))
         # The ray view enters as its own mean over the valid sections, next to the grid term.
         current_term = current_term+ray_sum/max(ray_n, 1)
         ray = (ray_sum/max(ray_n, 1)).detach()
