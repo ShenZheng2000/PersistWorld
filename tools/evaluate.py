@@ -32,7 +32,6 @@ from persistworld.config import load_config
 from persistworld.loaders.occ3d import build_dataset
 from persistworld.metrics import confusion_matrix, details, summary_lines
 from persistworld.training import window_inputs
-from persistworld.trajectory import make_pose_fn
 
 # Occ3D grid of the copy-forward baseline: shape, lower corner (m), voxel size (m) and free class.
 SHAPE = (200, 200, 16)
@@ -91,7 +90,6 @@ def evaluate(args):
     cm = np.zeros((nh, nc, nc), np.int64)
     by_depth = {}
     runner = st.SingleState(args.period) if model is not None else None
-    pose_fn = make_pose_fn(args.traj, ds, args.traj_file)
     dumped = {}
     scored = 0
 
@@ -110,8 +108,6 @@ def evaluate(args):
             score = ep.scored(protocol, ds, scene, k)
             horizons = [0]+list(cpu['horizons'])
             if model is not None:
-                if pose_fn is not None and cpu['future_world_from_ego'].shape[1]:
-                    cpu = dict(cpu, future_world_from_ego=pose_fn(cpu, scene, k))
                 batch = st.transfer(cpu, torch.device('cuda'))
                 with torch.autocast('cuda', dtype=torch.bfloat16):
                     cur, fut = runner.step_frame(model, batch)
@@ -141,7 +137,6 @@ def evaluate(args):
     if scored != ep.count(protocol, ds, names):
         raise AssertionError('Scored anchors differ from the protocol')
     result = dict(variant=cfg['variant'], checkpoint=args.ckpt, baseline=args.baseline or None, protocol=protocol,
-                  traj=args.traj, traj_file=args.traj_file or None,
                   period=args.period, anchors=scored, scenes=names, shard=[shard, shards],
                   horizons=list(ds.eval_horizons), metrics=details(cm, free), confusion=cm.tolist(),
                   by_depth={str(d): v.tolist() for d, v in by_depth.items()})
@@ -196,7 +191,7 @@ def merge(args):
     n = {r['shard'][1] for r in parts}
     if len(n) != 1 or sorted(r['shard'][0] for r in parts) != list(range(n.pop())):
         raise ValueError('Missing or duplicate shards')
-    for key in ('variant', 'checkpoint', 'protocol', 'horizons', 'traj'):
+    for key in ('variant', 'checkpoint', 'protocol', 'horizons'):
         if len({json.dumps(r.get(key)) for r in parts}) != 1:
             raise ValueError(f'Shards differ in {key}')
     cm = sum(np.asarray(r['confusion'], np.int64) for r in parts)
@@ -227,9 +222,6 @@ if __name__ == '__main__':
     parser.add_argument('--baseline', choices=['', 'copy_forward'], default='',
                         help='score the input occupancy warped with the ego poses instead of a model '
                              '(gt and stc variants)')
-    parser.add_argument('--traj', choices=['gt', 'cv', 'file'], default='gt',
-                        help='future ego poses: gt, constant velocity, or a planned trajectory file (App. E)')
-    parser.add_argument('--traj-file', default='', help='--traj file: BEV-Planner json released by COME')
     parser.add_argument('--scenes', type=int, default=0, help='first N val scenes only (quick checks)')
     parser.add_argument('--shard', default='0/1', help='i/N: evaluate every N-th scene, starting at scene i')
     parser.add_argument('--dump', default='',
