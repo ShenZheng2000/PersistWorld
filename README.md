@@ -32,6 +32,7 @@ On Occ3D-nuScenes it reaches 28.72 mIoU / 67.82 IoU averaged over 1–3 s and 23
 | Memory span and training on streams (Sec. 3.6) | `persistworld/streaming.py`, `training.py`, `plan.py`, `tools/train.py` |
 | Writing from occupancy, -GT / -STC (Appendix B) | `model/occupancy_writer.py` |
 | Evaluation protocols | `persistworld/eval_protocol.py`, `tools/evaluate.py` |
+| [Trajectory conditioning (Table 12)](#table-12) | `persistworld/trajectory.py`, `tools/table12.py`, `tools/evaluate_tc.py` |
 | Model variants and their construction | `persistworld/config.py`, `persistworld/build.py`, `configs/` |
 | Speed | `persistworld/fast/`, `tools/benchmark_fps.py` |
 
@@ -127,6 +128,67 @@ python tools/evaluate.py windowed --ckpt runs/windowed/epoch_20.pt --horizons 1,
 ```
 
 Every other variant is evaluated like the main model with `--variant <name>` and its checkpoint.
+
+### Table 12
+
+Use the original `persistworld_main.pt` for all three rows. Ground truth (`gt`) and constant velocity
+(`cv`) use the standard data above. For `file`, download the [BEV-Planner predictions with yaw](https://cloud.tsinghua.edu.cn/f/79231f928c4e42a298b5/?dl=1)
+released by [COME](https://github.com/synsin0/COME#optinal-inputs) and set `PLAN` to the JSON file.
+
+```bash
+CKPT=checkpoints/persistworld_main.pt
+python tools/evaluate.py eval --ckpt "$CKPT" --horizons 1,2,3 --traj gt --out results/table12_gt.json
+python tools/evaluate.py eval --ckpt "$CKPT" --horizons 1,2,3 --traj cv --out results/table12_cv.json
+
+PLAN=bevplanner_ego_in_bev_with_yaw.json
+python tools/evaluate.py eval --ckpt "$CKPT" --horizons 1,2,3 --traj file --traj-file "$PLAN" --out results/table12_bev.json
+```
+
+| Trajectory | L2 (m) | PersistWorld mIoU / IoU | SparseWorld-TC mIoU / IoU |
+|---|---:|---:|---:|
+| Ground truth | 0.00 | 28.72 / 67.82 | 25.40 / 48.69 |
+| BEV-Planner | 0.48 | 22.37 / 61.42 | 18.37 / 38.79 |
+| Constant velocity | 0.80 | 21.34 / 60.29 | 17.56 / 37.84 |
+
+**Constant velocity.** We hold the planar velocity in the ego frame and the yaw rate constant.
+We take the planar part of the relative transform between the last two keyframes and divide its SE(2)
+logarithm by the elapsed time. For each query, we integrate this motion up to the actual sample timestamp.
+The relative change in height, roll and pitch is zero. At a scene's first keyframe the pose stays fixed.
+
+**BEV-Planner.** We convert COME's global waypoints to the current ego axes and account for the offset
+between the LiDAR and ego origins as the vehicle turns. The yaw column is relative to the current pose.
+
+Only the future query poses change. We score each prediction directly against the recorded target grid
+inside its camera mask, so pose errors count towards the score. The 1, 2 and 3 s results use 5,719,
+5,419 and 5,119 targets respectively. Use the same trajectory and file for every shard of a run.
+
+**Checking the trajectory on CPU.** With the nuScenes metadata and validation split, these commands
+compute BEV-Planner's open-loop L2 without loading images, point clouds or model weights.
+For the 5,119 anchors with a complete future, we average LiDAR-origin waypoint distances over the
+first 2, 4 and 6 half-second steps, then average the three results. Omit `--tc-out` if you only need L2.
+
+```bash
+python tools/table12.py --traj gt --tc-out results/gt.npz
+python tools/table12.py --traj cv --tc-out results/cv.npz
+python tools/table12.py --traj file --traj-file "$PLAN" --tc-out results/bev.npz
+```
+
+**SparseWorld-TC.** Use its [separate checkout and environment](https://github.com/MrPicklesGG/SparseWorld-TC/tree/8ef331da491f0c2c317d3d6cf3e21a9c8a1576be),
+the released Small checkpoint, and its nuScenes validation setup with Occ3D labels in `data/nuscenes/gts`.
+Run the following from PersistWorld in that environment. Use `--ann-file` to override the validation
+pickle in TC's `configs/sw-tc.py`.
+
+```bash
+TC=../SparseWorld-TC
+for src in gt cv bev; do
+  python tools/evaluate_tc.py --root "$TC" --ckpt "$TC/sw-tc-small.pth" \
+      --poses "results/$src.npz" --out "results/table12_tc_$src.json"
+done
+```
+
+The adapter reads the full camera history for each anchor and requests frames 0, 2, 4 and 6 together.
+TC uses CAM_FRONT poses. We apply the same relative pose error to its native transform via
+`fut2cur @ gt_from_planned`. GT leaves the transform unchanged.
 
 ## Training
 
