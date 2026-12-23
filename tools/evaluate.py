@@ -98,7 +98,9 @@ def evaluate(args):
     def load(q):
         cpu = ds.frame(*q, load_rgb=model is not None)
         if pose_fn is not None:
-            cpu['future_world_from_ego'] = pose_fn(cpu, *q)
+            pred, gt = pose_fn(cpu, *q), cpu['future_world_from_ego']
+            cpu['future_world_from_ego'] = gt if args.pred_pose_in == 'reader' else pred   # Evolver
+            cpu['reader_world_from_ego'] = gt if args.pred_pose_in == 'evolver' else pred  # Reader
         return (st.pin(cpu) if model is not None else cpu), ds.get_supervision(*q, include_current=True)
     t0 = time.monotonic()
     with ThreadPoolExecutor(4) as pool, torch.no_grad():
@@ -145,7 +147,7 @@ def evaluate(args):
                   horizons=list(ds.eval_horizons), metrics=details(cm, free), confusion=cm.tolist(),
                   by_depth={str(d): v.tolist() for d, v in by_depth.items()})
     if pose_fn is not None:
-        result.update(traj=pose_fn.kind, traj_sha256=pose_fn.sha256)
+        result.update(traj=pose_fn.kind, traj_sha256=pose_fn.sha256, pred_pose_in=args.pred_pose_in)
     write(args.out, result)
 
 
@@ -200,7 +202,7 @@ def merge(args):
     for key in ('variant', 'checkpoint', 'protocol', 'horizons'):
         if len({json.dumps(r.get(key)) for r in parts}) != 1:
             raise ValueError(f'Shards differ in {key}')
-    if len({(r.get('traj', 'gt'), r.get('traj_sha256')) for r in parts}) != 1:
+    if len({(r.get('traj', 'gt'), r.get('traj_sha256'), r.get('pred_pose_in', 'both')) for r in parts}) != 1:
         raise ValueError('Shards use different trajectories')
     cm = sum(np.asarray(r['confusion'], np.int64) for r in parts)
     out = dict(parts[0], shard=None, anchors=sum(r['anchors'] for r in parts),
@@ -226,6 +228,8 @@ if __name__ == '__main__':
     parser.add_argument('--traj', choices=['gt', 'cv', 'file'], default='gt',
                         help='future ego trajectory for streaming evaluation (Table 12)')
     parser.add_argument('--traj-file', help='COME BEV-Planner JSON with yaw, used with --traj file')
+    parser.add_argument('--pred-pose-in', choices=['both', 'evolver', 'reader'], default='both',
+                        help='which module gets the --traj poses; the other keeps the GT poses')
     parser.add_argument('--period', type=int, default=st.PERIOD,
                         help='reset period of the state (8; 1..16 for the reset-period figure)')
     parser.add_argument('--protocol', choices=['auto', 'camera', 'occgt', 'come8'], default='auto',
@@ -242,6 +246,8 @@ if __name__ == '__main__':
         parser.error('Use --traj-file exactly when --traj file is selected')
     if args.traj != 'gt' and (args.mode != 'eval' or args.baseline):
         parser.error('Trajectory substitution requires streaming model evaluation')
+    if args.pred_pose_in != 'both' and args.traj == 'gt':
+        parser.error('--pred-pose-in needs --traj cv or file')
     if args.horizons is None:
         args.horizons = '1,2,3,4,5,6,7,8' if args.traj == 'gt' else '1,2,3'
     if args.traj == 'file' and not set(args.horizons.split(',')) <= {'1', '2', '3'}:

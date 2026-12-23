@@ -241,7 +241,8 @@ class PersistWorld(nn.Module):
     def forecast_stream(self, session, batch):
         """Advance copies of the state to every future pose/time of ``batch`` and read them out."""
         result = []
-        poses = batch['future_world_from_ego']
+        poses = batch['future_world_from_ego']                      # Evolver
+        read_poses = batch.get('reader_world_from_ego', poses)      # Reader (eval may split them)
         times = batch['future_times']
         if times.shape[1] and float(hs.host(times)[0, 0]) <= session.last_time:
             raise ValueError('Forecast must follow the latest observation')
@@ -250,7 +251,7 @@ class PersistWorld(nn.Module):
             history = hs.cat([session.poses, hs.view(poses, lambda x: x[:, :i+1])], 1)
             stamps = hs.cat([session.times, hs.view(times, lambda x: x[:, :i+1])], 1)
             predicted = self._predict(session, history, stamps, context=context)
-            ego = self._as_ego(session, predicted, poses[:, i], times[:, i])
+            ego = self._as_ego(session, predicted, read_poses[:, i], times[:, i])
             result.append({'occupancy': self._occupancy_readout(ego), 'state': ego})
         return result
 

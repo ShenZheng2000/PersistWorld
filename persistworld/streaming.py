@@ -32,6 +32,8 @@ def transfer(cpu, device):
     out = dict(cpu)
     for k in GEOMETRY_KEYS:
         out[k] = hs.to_device(cpu[k], device)
+    if 'reader_world_from_ego' in cpu:   # optional, eval only
+        out['reader_world_from_ego'] = hs.to_device(cpu['reader_world_from_ego'], device)
     out['rgb'] = cpu['rgb'].to(device, non_blocking=cpu['rgb'].is_pinned())
     return out
 
