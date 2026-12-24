@@ -40,6 +40,16 @@ ORIGIN = np.array([-40., -40., -1.])
 VOXEL = .4
 FREE = 17
 
+# Bins (m) of the distance-wise IoU, measured from the ego at the target time; 40+ is for the consistency check.
+RANGES = {'0-10': (0, 10), '10-20': (10, 20), '20-30': (20, 30), '30-40': (30, 40), '40+': (40, np.inf)}
+
+
+def range_masks():
+    """Voxel masks per bin of the radial distance sqrt(x^2+y^2) of the voxel centre."""
+    x, y = np.meshgrid(*[ORIGIN[a]+(np.arange(SHAPE[a])+.5)*VOXEL for a in (0, 1)], indexing='ij')
+    r = np.hypot(x, y)
+    return {name: np.broadcast_to(((r >= lo) & (r < hi))[..., None], SHAPE) for name, (lo, hi) in RANGES.items()}
+
 
 def copy_forward(ds, scene, k, horizons, sup):
     """Baseline '+ warp': the current input grid moved into each target frame with the ego poses
@@ -90,6 +100,8 @@ def evaluate(args):
     free = cfg['model']['free_id']
     cm = np.zeros((nh, nc, nc), np.int64)
     by_depth = {}
+    rings = range_masks()
+    by_range = {key: np.zeros_like(cm) for key in rings}
     runner = st.SingleState(args.period) if model is not None else None
     pose_fn = make_pose_fn(args.traj, ds, args.traj_file)
     dumped = {}
@@ -131,6 +143,8 @@ def evaluate(args):
                     one = confusion_matrix(pred, y[0].numpy(), mask[0].numpy(), nc)
                     cm[h] += one
                     dcm[h] += one
+                    for key, ring in rings.items():
+                        by_range[key][h] += confusion_matrix(pred, y[0].numpy(), mask[0].numpy() & ring, nc)
             if args.dump and preds is not None:
                 for h, pred in zip(horizons, preds):
                     if h <= 3:
@@ -145,7 +159,8 @@ def evaluate(args):
     result = dict(variant=cfg['variant'], checkpoint=args.ckpt, baseline=args.baseline or None, protocol=protocol,
                   period=args.period, anchors=scored, scenes=names, shard=[shard, shards],
                   horizons=list(ds.eval_horizons), metrics=details(cm, free), confusion=cm.tolist(),
-                  by_depth={str(d): v.tolist() for d, v in by_depth.items()})
+                  by_depth={str(d): v.tolist() for d, v in by_depth.items()},
+                  by_range={'radial': {n: v.tolist() for n, v in by_range.items()}})
     if pose_fn is not None:
         result.update(traj=pose_fn.kind, traj_sha256=pose_fn.sha256, pred_pose_in=args.pred_pose_in)
     write(args.out, result)
@@ -213,6 +228,9 @@ def merge(args):
             for d, v in r['by_depth'].items():
                 depth[d] = depth.get(d, 0)+np.asarray(v, np.int64)
         out['by_depth'] = {d: v.tolist() for d, v in depth.items()}
+    if all('by_range' in r for r in parts):
+        out['by_range'] = {m: {n: sum(np.asarray(r['by_range'][m][n], np.int64) for r in parts).tolist()
+                               for n in bins} for m, bins in parts[0]['by_range'].items()}
     write(args.out, out)
 
 
