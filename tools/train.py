@@ -19,7 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import torch
 
 from persistworld import plan, runtime, streaming as st
-from persistworld.build import build_model, trainable_state
+from persistworld.build import build_model, load_weights, trainable_state
 from persistworld.config import load_config
 from persistworld.loaders.occ3d import build_dataset
 from persistworld.training import all_reduce_gradients, learning_rate, make_optimizer, segment_backward
@@ -32,6 +32,8 @@ def main():
     parser.add_argument('--out', required=True, help='run directory; an existing one resumes from its last.pt')
     parser.add_argument('--epochs', type=int, default=None, help='override train.epochs of the config')
     parser.add_argument('--load-threads', type=int, default=8, help='data loading threads per process')
+    parser.add_argument('--init-from', default=None,
+                        help='warm start from this checkpoint, which may lack QueryAgg (ignored when resuming)')
     args = parser.parse_args()
 
     out = Path(args.out)
@@ -57,12 +59,15 @@ def main():
     if len(weights) != window:
         raise ValueError('One depth weight per state depth 1..window')
     plan_world = t['plan_world'] or world
+    if args.init_from and not (out/'last.pt').exists():
+        load_weights(model, args.init_from, warm_start=True)
     start_epoch, start_step = runtime.resume(out/'last.pt', model, optimizer) if (out/'last.pt').exists() else (0, 0)
     if lead:
         runtime.save_json(out/'protocol.json', dict(
             variant=cfg['variant'], epochs=epochs, world=world, plan_world=plan_world, updates_per_epoch=per_epoch,
             segments_per_update=plan.segments_per_update(plan_world, t['min_segments']),
-            trainable_parameters=sum(p.numel() for p in params), resumed_from=[start_epoch, start_step]))
+            trainable_parameters=sum(p.numel() for p in params), resumed_from=[start_epoch, start_step],
+            init_from=args.init_from))
     log = (out/'train.jsonl').open('a') if lead else None
     pool = ThreadPoolExecutor(args.load_threads)
 
@@ -112,7 +117,7 @@ def main():
                         futures.append(pool.submit(load, flat[cursor]))
                         cursor += 1
                 loaded.append(seg)
-            sums = torch.zeros(4, device=device)
+            sums = torch.zeros(6, device=device)
             try:
                 rank_pass(mine, loaded, sums)
             except torch.cuda.OutOfMemoryError:
@@ -121,13 +126,19 @@ def main():
                 gc.collect()
                 torch.cuda.empty_cache()
                 retries += 1
+                queryagg = model.queryagg
+                saved_queryagg = queryagg.checkpoint_layers if queryagg is not None else None
+                if queryagg is not None:
+                    queryagg.checkpoint_layers = True
                 saved = (model.evolver.checkpoint_blocks, model.checkpoint_readout, model.writer.checkpoint_chunks)
                 model.evolver.checkpoint_blocks = model.checkpoint_readout = model.writer.checkpoint_chunks = True
                 try:
-                    sums = torch.zeros(4, device=device)
+                    sums = torch.zeros(6, device=device)
                     rank_pass(mine, loaded, sums)
                 finally:
                     model.evolver.checkpoint_blocks, model.checkpoint_readout, model.writer.checkpoint_chunks = saved
+                    if queryagg is not None:
+                        queryagg.checkpoint_layers = saved_queryagg
             del loaded
             if world > 1:
                 all_reduce_gradients(params, sums)
@@ -137,10 +148,12 @@ def main():
             optimizer.step()
             if lead:
                 n = float(sums[2].clamp_min(1))
+                extra = (dict(detection=float(sums[4])/n, denoising=float(sums[5])/n) if model.queryagg is not None
+                         else {})
                 log.write(json.dumps(dict(epoch=epoch, step=step, global_step=global_step, lr=lr, losses=int(sums[2]),
                                           loss=float(sums[0])/n, ray=float(sums[1])/n, grad_norm=norm,
                                           writes=int(sums[3]), seconds=time.monotonic()-start_time,
-                                          oom_retries=retries))+'\n')
+                                          oom_retries=retries, **extra))+'\n')
                 log.flush()
             if (step+1) % 50 == 0 or step+1 == per_epoch:
                 if lead:

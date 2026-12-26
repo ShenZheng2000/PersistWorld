@@ -73,7 +73,7 @@ def copy_forward(ds, scene, k, horizons, sup):
 
 def setup(args):
     """Config, model (None for a baseline) and val dataset of the command line."""
-    cfg = load_config(args.variant)
+    cfg = load_config(args.variant, args.config)
     ds = build_dataset(cfg, 'val')
     ds.eval_horizons = tuple(int(x) for x in args.horizons.split(','))
     if args.baseline:
@@ -240,6 +240,7 @@ if __name__ == '__main__':
                         help='eval: streaming evaluation; windowed: the windowed model; merge: combine shard results')
     parser.add_argument('shards', nargs='*', help='merge: shard result files')
     parser.add_argument('--variant', default='main', help='model variant (see persistworld/config.py)')
+    parser.add_argument('--config', default=None, help='base config (default configs/persistworld_occ3d.json)')
     parser.add_argument('--ckpt', default='', help='checkpoint (not needed with --baseline)')
     parser.add_argument('--out', required=True, help='result JSON file')
     parser.add_argument('--horizons', help='comma-separated seconds (default 1..8 for gt, 1..3 for cv/file)')

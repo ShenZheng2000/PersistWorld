@@ -17,6 +17,7 @@ dependencies = [
     "transformers>=4.56,<5",
     "safetensors",
     "numpy",
+    "scipy",
     "pillow",
 ]
 

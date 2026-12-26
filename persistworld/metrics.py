@@ -6,6 +6,9 @@ occupied against free.
 """
 import numpy as np
 
+# bicycle, bus, car, construction vehicle, motorcycle, pedestrian, trailer, truck
+DYNAMIC_IDS = (2, 3, 4, 5, 6, 7, 9, 10)
+
 
 def confusion_matrix(pred, gt, mask, num_classes):
     """Counts [C, C] (rows: ground truth, columns: prediction) over the voxels selected by ``mask``."""
@@ -41,8 +44,11 @@ def details(cm, free=17):
     out = {}
     for h, m in enumerate(cm):
         per, geo, sem = iou_scores(m, free)
+        moving = per[list(DYNAMIC_IDS)] if len(per) == 18 else np.array([np.nan])
         out[str(h)] = dict(semantic_miou_percent=float(sem*100), geometry_iou_percent=float(geo*100),
                            per_class_iou_percent=[None if np.isnan(x) else float(x*100) for x in per],
+                           dynamic_miou_percent=(float(np.nanmean(moving)*100) if np.isfinite(moving).any()
+                                                 else None),
                            voxels=int(np.asarray(m).sum()))
     return dict(per_horizon=out)
 

@@ -17,7 +17,9 @@ loss at one frame is
 
 over the supervised future horizons k (1, 2, 3 s and one of 4..8 s). The constant s = 2.2949
 (``loss_scale`` in the config) was set once from the gradient scale of the grid term on a fixed
-calibration batch and is kept for all models; it does not multiply the ray term.
+calibration batch and is kept for all models; it does not multiply the ray term. With QueryAgg, the
+layer-averaged detection and denoising losses of the object queries (query_losses.py) are added with the
+weight of the QueryAgg config.
 """
 import math
 
@@ -122,7 +124,8 @@ def frame_loss(model, batch, sup, future, current, ray_logits=None):
 
     ``future``: forecast items at ``batch['horizons']``; ``current``: current readout; ``ray_logits``:
     callable returning the writer's ray-head logits [N,P,D] of the current capture group (camera writer).
-    Returns (loss, ray term or None); the ray term is detached, for logging.
+    Returns (loss, ray term or None); the ray term is detached, for logging. With QueryAgg, the detached
+    (detection, denoising) losses are left in ``current['query_losses']``.
     """
     horizons = list(batch.get('horizons', [1, 2, 3]))
     if len(future) != len(horizons) or (future and sup['labels'].shape[1] != len(horizons)):
@@ -160,4 +163,11 @@ def frame_loss(model, batch, sup, future, current, ray_logits=None):
         loss = torch.stack([terms[h] for h in horizons]).sum()/3+weight*current_term
     else:
         loss = torch.stack([terms[h] for h in horizons]).mean()+weight*current_term
+    if current.get('detections') is not None:
+        if 'gt_boxes' not in batch:
+            raise ValueError('QueryAgg is trained on streaming frames with box labels (data.box_file)')
+        from .query_losses import query_loss
+        detection, denoising = query_loss(current['detections'], batch)
+        loss = loss+model.queryagg.config.loss_weight*(detection+denoising)
+        current['query_losses'] = torch.stack([detection, denoising]).detach()
     return loss, ray

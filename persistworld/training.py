@@ -22,7 +22,7 @@ def segment_backward(model, frames, sups, depths, k, count, sums, device, retent
 
     ``frames``: CPU inputs of depths 1..D (D = max(depths)); ``sups``: {depth: CPU supervision}. Each
     loss is divided by ``count`` (the loss points of the whole update) and backpropagated through its
-    last k writes. Accumulates sums += (loss, ray term, losses, writes).
+    last k writes. Accumulates sums += (loss, ray term, losses, writes, detection, denoising).
     """
     writer = model.writer
     bins = getattr(writer, 'depth_bins', 0)
@@ -83,7 +83,7 @@ def segment_backward(model, frames, sups, depths, k, count, sums, device, retent
         writer.record_depth = False
         ray = loss.detach()*0 if ray is None else ray
         sums += torch.stack([loss.detach().float(), ray.float(), torch.ones((), device=device),
-                             torch.zeros((), device=device)])
+                             torch.zeros((), device=device), *cur.get('query_losses', sums.new_zeros(2))])
         del branch, cur, fut, loss, supd
         later = [x for x in depths if x > d]
         flush(later[0]-k+1 if later else D+1)

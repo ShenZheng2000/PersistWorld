@@ -25,6 +25,7 @@ from persistworld.loaders.occ3d import build_dataset
 
 def main():
     parser = argparse.ArgumentParser()
+    parser.add_argument('--config', default=None, help='base config (default configs/persistworld_occ3d.json)')
     parser.add_argument('--ckpt', required=True, help='checkpoint of the main model')
     parser.add_argument('--out', required=True, help='result JSON file')
     parser.add_argument('--path', choices=['reference', 'exact', 'fastest'], default='fastest',
@@ -35,7 +36,7 @@ def main():
     parser.add_argument('--rounds', type=int, default=3, help='measured passes, after one discarded pass')
     args = parser.parse_args()
     torch.set_num_threads(4)
-    cfg = load_config('main')
+    cfg = load_config('main', args.config)
     ds = build_dataset(cfg, 'val')
     ds.eval_horizons = (1, 2, 3)
     model = build_model(cfg)

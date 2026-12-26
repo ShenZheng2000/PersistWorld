@@ -1,0 +1,18 @@
+{
+ "base": "lowmem1_vw.json",
+ "queryagg": {
+  "num_queries": 300,
+  "num_temporal": 200,
+  "layers": 3,
+  "score_threshold": 0.3,
+  "max_injected": 64,
+  "loss_weight": 0.2,
+  "anchors": "queryagg_anchors.json"
+ },
+ "data": {
+  "box_file": "occ3d_nuscenes/dynamic_boxes.npz"
+ },
+ "execution": {
+  "checkpoint_queryagg": true
+ }
+}

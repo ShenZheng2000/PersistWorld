@@ -29,13 +29,23 @@ from .nuscenes import ByteLRU, NuScenesTables, chronological_groups, select_hist
 SAMPLING_SALT = 'occ3d-native8-v1'
 
 
+def ego_boxes(rows, world_from_ego):
+    """Global rows [N,12] of the box file -> box vectors [N,11] in an ego frame (layout of model/queryagg.py)."""
+    rotation = world_from_ego[:3, :3]                     # row vectors times it: global -> ego axes
+    heading = rows[:, 6:9]@rotation
+    norm = np.maximum(np.hypot(heading[:, 0], heading[:, 1]), 1e-6)
+    return np.concatenate([(rows[:, :3]-world_from_ego[:3, 3])@rotation, np.log(rows[:, 3:6]),
+                           (heading[:, 1]/norm)[:, None], (heading[:, 0]/norm)[:, None], rows[:, 9:12]@rotation], 1)
+
+
 class Occ3DDataset:
     """Occ3D-nuScenes with camera input: streaming frames, windowed queries and their supervision."""
     supervision_mask = 'Occ3D target mask_camera'
     occgt = False
 
     def __init__(self, metadata_root, image_root, occ_root, split_file, split='train', image_hw=(256, 704),
-                 sampling_seed=41, long_horizons=(4, 5, 6, 7, 8), eval_horizons=(1, 2, 3), history_groups=8):
+                 sampling_seed=41, long_horizons=(4, 5, 6, 7, 8), eval_horizons=(1, 2, 3), history_groups=8,
+                 box_file=None):
         if split not in ('train', 'val'):
             raise ValueError('split must be train or val')
         if tuple(image_hw) != (256, 704):
@@ -69,6 +79,12 @@ class Occ3DDataset:
             raise ValueError(f'Occ3D anchor inventory differs: {len(self.scenes)} scenes, '
                              f'{sum(map(len, self.scenes.values()))} anchors (expected {expected})')
         self.capture_cache = ByteLRU(256*1024**2)
+        # Box labels of QueryAgg (tools/prepare_boxes.py): attached to training frames only.
+        self.boxes = None
+        if box_file and split == 'train':
+            with np.load(box_file) as data:
+                self.boxes = {k: data[k] for k in ('offsets', 'boxes', 'classes', 'velocity_valid')}
+                self.box_rows = {t: i for i, t in enumerate(data['tokens'].tolist())}
         self.augment = False   # training-only image augmentation (augment.py), set by the trainer
 
     def set_epoch(self, epoch):
@@ -204,7 +220,9 @@ class Occ3DDataset:
         tokens = [token]+[rows[k+2*h] for h in horizons]
         poses = np.stack([self.tables.reference_pose(t) for t in tokens]).astype(np.float32)
         stamps = [self.tables.sample[t]['timestamp']/1e6-origin for t in tokens]
-        return dict(scene=scene, anchor_index=k, token=token, horizons=horizons, frame_ids=[group],
+        boxes = {} if self.boxes is None else self.box_labels(token, self.tables.reference_pose(token))
+        return dict(**boxes, scene=scene, anchor_index=k, token=token, horizons=horizons,
+                    frame_ids=[group],
                     history_mode='stream',
                     rgb=torch.from_numpy(np.ascontiguousarray(cap['rgb']))[None, None] if load_rgb else None,
                     times=torch.tensor([[cap['time']-origin]], dtype=torch.float32),
@@ -213,6 +231,16 @@ class Occ3DDataset:
                     current_world_from_ego=torch.from_numpy(poses[:1]),
                     future_world_from_ego=torch.from_numpy(poses[1:])[None],
                     future_times=torch.tensor([stamps[1:]], dtype=torch.float32))
+
+    def box_labels(self, token, world_from_ego, bounds=(-40., -40., -1., 40., 40., 5.4)):
+        """Dynamic-object boxes of a keyframe centred inside the occupancy volume, in its ego frame."""
+        row = self.box_rows[token]
+        part = slice(self.boxes['offsets'][row], self.boxes['offsets'][row+1])
+        boxes = ego_boxes(self.boxes['boxes'][part], world_from_ego)
+        keep = ((boxes[:, :3] >= bounds[:3]) & (boxes[:, :3] < bounds[3:])).all(1)
+        return dict(gt_boxes=torch.from_numpy(boxes[keep]).float(),
+                    gt_classes=torch.from_numpy(self.boxes['classes'][part][keep]),
+                    gt_velocity_valid=torch.from_numpy(self.boxes['velocity_valid'][part][keep]))
 
     # ------------------------------------------------------------------ supervision
 
@@ -317,7 +345,7 @@ class OccupancyInputDataset(Occ3DDataset):
 def build_dataset(cfg, split):
     """Dataset of a resolved config (config.load_config)."""
     d = dict(cfg['data'])
-    for key in ('metadata_root', 'image_root', 'occ_root', 'split_file', 'history_root'):
+    for key in ('metadata_root', 'image_root', 'occ_root', 'split_file', 'history_root', 'box_file'):
         if d.get(key):
             d[key] = data_path(d[key])
     if cfg['input'] == 'camera':

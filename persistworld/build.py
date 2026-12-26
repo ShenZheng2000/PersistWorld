@@ -1,10 +1,13 @@
 """Model construction and checkpoint loading."""
+import json
+
 import torch
 
 from .losses import objective_spec
 from .model import PersistWorld, PersistWorldConfig
 from .model.execution import configure_execution
-from .paths import data_path
+from .model.queryagg import QueryAggConfig
+from .paths import CONFIG_DIR, data_path
 
 
 def build_encoder(cfg, verify_checksums=True):
@@ -27,9 +30,13 @@ def build_model(cfg, verify_checksums=True):
     global seed reproduces their initialization (camera models).
     """
     encoder = build_encoder(cfg, verify_checksums)
+    queryagg = anchors = None
+    if cfg.get('queryagg'):
+        queryagg = QueryAggConfig(**cfg['queryagg'])
+        anchors = torch.tensor(json.loads((CONFIG_DIR/queryagg.anchors).read_text()))
     model = PersistWorld(encoder, PersistWorldConfig(**{k: tuple(v) if isinstance(v, list) else v
                                                          for k, v in cfg['model'].items()}),
-                         writer='camera' if cfg['input'] == 'camera' else 'occupancy')
+                         writer='camera' if cfg['input'] == 'camera' else 'occupancy', queryagg=queryagg, anchors=anchors)
     configure_execution(model, cfg.get('execution'))
     o = cfg['objective']
     m = cfg['model']
@@ -62,10 +69,13 @@ def trainable_state(model):
     return {n: v.detach().cpu() for n, v in model.state_dict().items() if n in keep or not n.startswith('encoder.')}
 
 
-def load_weights(model, path):
-    """Load a checkpoint written by tools/train.py or tools/train_windowed.py, or a released one."""
+def load_weights(model, path, warm_start=False):
+    """Load a checkpoint written by tools/train.py or tools/train_windowed.py, or a released one.
+
+    ``warm_start``: the checkpoint may lack QueryAgg, which then keeps its initialization."""
     saved = torch.load(path, map_location='cpu', weights_only=True)
     result = model.load_state_dict(saved['model'], strict=False)
-    if result.unexpected_keys or not all(n.startswith('encoder.') for n in result.missing_keys):
+    allowed = ('encoder.', 'queryagg.') if warm_start else ('encoder.',)
+    if result.unexpected_keys or not all(n.startswith(allowed) for n in result.missing_keys):
         raise ValueError(f'Checkpoint does not match the model: {result}')
     return saved

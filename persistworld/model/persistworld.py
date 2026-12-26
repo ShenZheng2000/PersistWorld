@@ -1,7 +1,8 @@
 """PersistWorld: a persistent world state updated once per capture group.
 
 When a capture group arrives, the evolver carries the state to its capture time, the writer writes
-the evidence of the new images into it, and the reader decodes the current occupancy. To forecast,
+the evidence of the new images into it, and the reader decodes the current occupancy. With QueryAgg
+(queryagg.py), object queries refine the written state before it is stored. To forecast,
 the evolver advances a copy of the state to each queried time along the ego trajectory and the
 reader decodes it in the queried ego frame; forecasts never modify the state.
 
@@ -22,6 +23,7 @@ from . import reader as reader_lib
 from .evolver import Evolver
 from .memory import SceneMemory, window_box
 from .occupancy_writer import OccupancyWriter
+from .queryagg import QueryAgg, QueryState
 from .reader import Reader
 from .state import PackedWorldQuery, SceneField
 from .writer import CameraWriter
@@ -29,6 +31,7 @@ from .writer import CameraWriter
 # Seeds of the writer and of the evolver/reader initialization (independent of the global RNG).
 WRITER_SEED = 4101
 EVOLVER_SEED = 7101
+QUERYAGG_SEED = 9101
 
 
 @dataclass
@@ -61,20 +64,24 @@ class Session:
     last_time: float
     updates: int = 0
     consumed: set = field(default_factory=set)
+    queries: QueryState | None = None        # object queries of QueryAgg, replaced (never modified) by each write
 
     def fork(self):
         """Independent copy: tensor storage is shared until a write, all containers are private."""
         return Session(self.scene, self.world_from_scene, self.memory.fork(), self.poses, self.times,
-                       self.last_time, self.updates, self.consumed.copy())
+                       self.last_time, self.updates, self.consumed.copy(), self.queries)
 
 
 class PersistWorld(nn.Module):
     """World state with its writer (camera or occupancy input), evolver and reader."""
-    def __init__(self, encoder, config=None, writer='camera'):
+    def __init__(self, encoder, config=None, writer='camera', queryagg=None, anchors=None):
+        """``queryagg``: optional QueryAggConfig (camera writer only), with its initial boxes ``anchors``."""
         super().__init__()
         self.config = c = config or PersistWorldConfig()
         if writer not in ('camera', 'occupancy'):
             raise ValueError(writer)
+        if queryagg is not None and writer != 'camera':
+            raise ValueError('QueryAgg samples image features and needs the camera writer')
         self.encoder = encoder
         self.initial = nn.Sequential(nn.Linear(3, c.dim), nn.GELU(), nn.Linear(c.dim, c.dim))
         self.cell_size = tuple((c.bounds[i+3]-c.bounds[i])/c.state_shape[i] for i in range(3))
@@ -93,6 +100,11 @@ class PersistWorld(nn.Module):
         self.evolver = evolver
         self.writer = writer
         self.reader = reader
+        self.queryagg = None
+        if queryagg is not None:
+            with torch.random.fork_rng(devices=[]):
+                torch.manual_seed(QUERYAGG_SEED)
+                self.queryagg = QueryAgg(queryagg, encoder.feature_dim, c.dim, anchors)
         self.checkpoint_readout = False      # execution option (execution.configure_execution)
         self.ablate_evolver = False          # ablation abl_no_evolver: the state is read without advancing it
         self.ablate_shared_context = False   # ablation abl_no_context
@@ -176,7 +188,8 @@ class PersistWorld(nn.Module):
         """Advance the state to the capture time of ``batch`` and write its capture groups not yet written.
 
         ``encoded``: the encoder output of the groups when it was computed outside (``encoder.encode``).
-        ``current_output``: a list that receives the current-frame readout {'occupancy', 'state'}.
+        ``current_output``: a list that receives the current-frame readout {'occupancy', 'state'} and, with
+        QueryAgg, its 'detections'. Box labels of a training batch are read only then, for denoising.
         """
         scene = batch['scene']
         rgb = batch['rgb']
@@ -225,9 +238,22 @@ class PersistWorld(nn.Module):
                                           evidence['patch_grid'], end.points())
         observed = torch.where(coverage, times[:, -1, None, None, None], end.observed_time)
         end = end.replace(posterior.features, observed_time=observed)
+        detections = None
+        if self.queryagg is not None:
+            # The ego frame of the labels; observed_time stays the record of the camera evidence.
+            reference = batch.get('current_world_from_ego', poses[:, -1])[0]
+            labels = batch if self.training and current_output is not None and 'gt_boxes' in batch else None
+            refined, session.queries, detections = self.queryagg(
+                end, evidence['features'][0, -1], evidence['patch_grid'], rgb.shape[-2:],
+                image_from_ego=geometry.compose(projections[0, -1], reference),
+                scene_from_ego=geometry.solve(session.world_from_scene, reference),
+                world_from_ego=reference, time=float(hs.host(times)[0, -1]), state=session.queries, labels=labels)
+            end = end.replace(refined)
         if current_output is not None:
             ego = self._as_ego(session, end, batch.get('current_world_from_ego', poses[:, -1]), times[:, -1])
             current_output.append({'occupancy': self._occupancy_readout(ego), 'state': ego})
+            if detections is not None:
+                current_output[-1]['detections'] = detections
         session.memory.write(end)
         if self.ego_state:
             ego_state_lib.recenter(self, session, hs.view(poses, lambda x: x[:, -1]), end.features.dtype)

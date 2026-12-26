@@ -19,6 +19,7 @@ KEEP_STEPS = 8
 PERIOD = 8
 GEOMETRY_KEYS = ('times', 'world_from_ego', 'image_from_world', 'current_world_from_ego', 'future_world_from_ego',
                  'future_times')
+LABEL_KEYS = ('gt_boxes', 'gt_classes', 'gt_velocity_valid')   # training frames of QueryAgg configs only
 
 
 def pin(d):
@@ -34,6 +35,9 @@ def transfer(cpu, device):
         out[k] = hs.to_device(cpu[k], device)
     if 'reader_world_from_ego' in cpu:   # optional, eval only
         out['reader_world_from_ego'] = hs.to_device(cpu['reader_world_from_ego'], device)
+    for k in LABEL_KEYS:
+        if k in cpu:
+            out[k] = cpu[k].to(device, non_blocking=cpu[k].is_pinned())
     out['rgb'] = cpu['rgb'].to(device, non_blocking=cpu['rgb'].is_pinned())
     return out
 

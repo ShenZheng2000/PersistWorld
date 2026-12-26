@@ -11,6 +11,7 @@ DEFAULTS = dict(
     checkpoint_evolver=False,              # activation checkpointing (also enabled on an out-of-memory retry)
     checkpoint_writer=False,
     checkpoint_reader=False,
+    checkpoint_queryagg=False,
     fused_writer=True,                     # Triton evidence sampling and attention (kernels/fused_evidence.py)
     fused_loss=True,                       # Triton focal loss (kernels/focal_loss.py)
     planned_sampling=True,                 # Triton trilinear resampling of the reader logits without gradient
@@ -39,6 +40,8 @@ def configure_execution(model, options=None):
         writer.activation_target_bytes = int(options['writer_activation_target_gib']*1024**3)
     evolver.checkpoint_blocks = options['checkpoint_evolver']
     model.checkpoint_readout = options['checkpoint_reader']
+    if getattr(model, 'queryagg', None) is not None:
+        model.queryagg.checkpoint_layers = options['checkpoint_queryagg']
     model.reader.planned_sampling = options['planned_sampling']
     model.fused_loss = options['fused_loss']
     host_sync.ENABLED = options['sync_free_forward']
